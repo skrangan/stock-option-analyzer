@@ -3,7 +3,12 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
-  <title>Kasthuri Rangan's Stock Analysis for Option Trading</title>
+  <title>Stock &amp; Options Quantitative Analyzer | kash.sh/stocks</title>
+  <link rel="canonical" href="https://kash.sh/stocks/" />
+  <meta name="robots" content="index, follow" />
+  <meta name="description" content="Real-time stock analysis, Black-Scholes options pricing, and Greeks explorer built as an after-work hobby tool by Kasthuri Rangan (Kash) at kash.sh/stocks." />
+  <meta property="og:title" content="Stock &amp; Options Quantitative Analyzer | kash.sh/stocks" />
+  <meta property="og:url" content="https://kash.sh/stocks/" />
   <!-- Tailwind CSS CDN -->
   <script src="https://cdn.tailwindcss.com"></script>
   <!-- Chart.js CDN -->
@@ -26,6 +31,7 @@
     <div class="max-w-7xl mx-auto flex flex-col sm:flex-row items-center justify-between gap-3">
       <div class="flex items-center justify-between w-full sm:w-auto">
         <div class="flex items-center space-x-2.5">
+          <a href="/" class="inline-flex items-center px-2.5 py-1 rounded-full bg-slate-100 hover:bg-slate-200 border border-slate-200 text-xs font-semibold text-slate-700 transition">← kash.sh</a>
           <span class="text-2xl sm:text-3xl">📈</span>
           <div>
             <span class="font-extrabold text-base sm:text-lg tracking-tight text-slate-900 block leading-tight">Kasthuri Rangan's Stock Analysis</span>
@@ -59,10 +65,14 @@
         <button onclick="searchTicker('SPY')" class="chip-btn px-2.5 py-1 bg-slate-100 hover:bg-slate-200 text-xs font-bold rounded-lg text-slate-700">SPY</button>
       </div>
 
-      <!-- Desktop Search Bar -->
+      <!-- Desktop Search Bar + Member Status -->
       <div class="hidden sm:flex items-center space-x-2">
         <input type="text" id="desktopTickerInput" value="AAPL" placeholder="Search Symbol..." class="w-36 uppercase px-3 py-1.5 text-sm font-bold border border-slate-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:outline-none">
         <button onclick="searchTicker(document.getElementById('desktopTickerInput').value)" class="bg-blue-600 hover:bg-blue-700 text-white px-4 py-1.5 rounded-lg text-sm font-semibold shadow-sm transition">Analyze</button>
+        <div id="userBadgeWrap" class="hidden items-center space-x-1.5 pl-2 border-l border-slate-200">
+          <span id="userDisplayName" class="text-xs font-semibold text-emerald-700 bg-emerald-50 border border-emerald-200 px-2.5 py-1 rounded-full">Member</span>
+          <button onclick="signOutStocks()" class="text-xs font-semibold text-slate-500 hover:text-rose-600 px-2 py-1 rounded-lg hover:bg-slate-100 transition">Sign Out</button>
+        </div>
       </div>
     </div>
   </header>
@@ -635,6 +645,10 @@
     // Search or select ticker
     async function searchTicker(sym, forceRefresh = false) {
       if (!sym) return;
+      if (!getAuthToken()) {
+        showAuthModal();
+        return;
+      }
       currentTicker = sym.trim().toUpperCase();
       document.getElementById("desktopTickerInput").value = currentTicker;
       document.getElementById("mobileTickerInput").value = currentTicker;
@@ -643,10 +657,10 @@
       document.getElementById("contentArea").classList.add("opacity-40");
 
       try {
-        const stockUrl = `/api/stock/${currentTicker}` + (forceRefresh ? '?refresh=true' : '');
+        const stockUrl = `api/stock/${currentTicker}` + (forceRefresh ? '?refresh=true' : '');
         const [stockRes, expsRes] = await Promise.all([
-          fetch(stockUrl),
-          fetch(`/api/options/expirations/${currentTicker}`)
+          authFetch(stockUrl),
+          authFetch(`api/options/expirations/${currentTicker}`)
         ]);
 
         if (!stockRes.ok) throw new Error("Ticker not found");
@@ -844,7 +858,7 @@
 
     // Chart Fetching & Rendering via Chart.js
     async function fetchChart(symbol, period) {
-      const res = await fetch(`/api/chart/${symbol}?period=${period}`);
+      const res = await authFetch(`api/chart/${symbol}?period=${period}`);
       const json = await res.json();
       const records = json.data;
       if (!records || !records.length) return;
@@ -980,8 +994,8 @@
       if (!exp) return;
 
       try {
-        const url = `/api/options/analyze?symbol=${currentTicker}&option_type=${type}&strike=${strike}&bid=${bid}&expiration=${exp}&contracts=1`;
-        const res = await fetch(url);
+        const url = `api/options/analyze?symbol=${currentTicker}&option_type=${type}&strike=${strike}&bid=${bid}&expiration=${exp}&contracts=1`;
+        const res = await authFetch(url);
         if (!res.ok) throw new Error("Could not evaluate option");
         const trade = await res.json();
         renderOptionResults(trade);
@@ -1273,10 +1287,290 @@
       return "$" + num.toLocaleString();
     }
 
-    // Initialize with default ticker on page load
-    window.addEventListener("DOMContentLoaded", () => {
-      searchTicker("AAPL");
-    });
+    // =========================================================
+    // kash.sh SHARED MEMBER AUTHENTICATION GATE
+    // =========================================================
+    let currentStocksAuthTab = "login";
+
+    function getAuthToken() {
+      return localStorage.getItem("hukum2_token");
+    }
+
+    function setAuthToken(token) {
+      localStorage.setItem("hukum2_token", token);
+    }
+
+    function clearAuthToken() {
+      localStorage.removeItem("hukum2_token");
+    }
+
+    function showAuthModal(msg = "") {
+      const modal = document.getElementById("stocksAuthModal");
+      const content = document.getElementById("contentArea");
+      const badge = document.getElementById("userBadgeWrap");
+      if (modal) modal.classList.remove("hidden");
+      if (content) content.classList.add("blur-md", "pointer-events-none", "select-none");
+      if (badge) badge.classList.add("hidden");
+      setAuthError(msg);
+    }
+
+    function hideAuthModal(profile) {
+      const modal = document.getElementById("stocksAuthModal");
+      const content = document.getElementById("contentArea");
+      const badge = document.getElementById("userBadgeWrap");
+      const nameEl = document.getElementById("userDisplayName");
+      if (modal) modal.classList.add("hidden");
+      if (content) content.classList.remove("blur-md", "pointer-events-none", "select-none");
+      if (badge) {
+        badge.classList.remove("hidden");
+        badge.classList.add("flex");
+      }
+      if (nameEl && profile) {
+        nameEl.innerText = profile.display_name || profile.email || "Member";
+      }
+      setAuthError("");
+    }
+
+    function setAuthError(msg) {
+      const box = document.getElementById("stocksAuthError");
+      if (!box) return;
+      if (!msg) {
+        box.classList.add("hidden");
+        box.innerText = "";
+      } else {
+        box.classList.remove("hidden");
+        box.innerText = msg;
+      }
+    }
+
+    function switchStocksAuthTab(tab) {
+      currentStocksAuthTab = tab;
+      const loginBtn = document.getElementById("authTabLogin");
+      const regBtn = document.getElementById("authTabRegister");
+      const nameRow = document.getElementById("authNameRow");
+      const passRow = document.getElementById("authPasswordRow");
+      const passInput = document.getElementById("authPassword");
+      const forgotLinkRow = document.getElementById("authForgotLinkRow");
+      const resetWrap = document.getElementById("authResetFields");
+      const resetCodeInput = document.getElementById("authResetCode");
+      const newPassInput = document.getElementById("authNewPassword");
+      const submitBtn = document.getElementById("authSubmitBtn");
+      const infoBox = document.getElementById("stocksAuthInfo");
+      setAuthError("");
+      if (infoBox) { infoBox.classList.add("hidden"); infoBox.innerText = ""; }
+
+      if (tab === "register") {
+        regBtn.className = "py-2 rounded-lg text-xs font-bold bg-blue-600 text-white shadow";
+        loginBtn.className = "py-2 rounded-lg text-xs font-bold text-slate-600 hover:text-slate-900";
+        nameRow.classList.remove("hidden");
+        passRow.classList.remove("hidden");
+        passInput.required = true;
+        forgotLinkRow.classList.add("hidden");
+        resetWrap.classList.add("hidden");
+        resetCodeInput.required = false;
+        newPassInput.required = false;
+        submitBtn.innerText = "Create kash.sh Account & Unlock";
+      } else if (tab === "forgot_request" || tab === "forgot_verify") {
+        loginBtn.className = "py-2 rounded-lg text-xs font-bold text-slate-600 hover:text-slate-900";
+        regBtn.className = "py-2 rounded-lg text-xs font-bold text-slate-600 hover:text-slate-900";
+        nameRow.classList.add("hidden");
+        passRow.classList.add("hidden");
+        passInput.required = false;
+        forgotLinkRow.classList.add("hidden");
+        if (tab === "forgot_request") {
+          resetWrap.classList.add("hidden");
+          resetCodeInput.required = false;
+          newPassInput.required = false;
+          submitBtn.innerText = "Send 6-Digit Reset Code";
+        } else {
+          resetWrap.classList.remove("hidden");
+          resetCodeInput.required = true;
+          newPassInput.required = true;
+          submitBtn.innerText = "Reset Passcode & Sign In";
+        }
+      } else {
+        loginBtn.className = "py-2 rounded-lg text-xs font-bold bg-blue-600 text-white shadow";
+        regBtn.className = "py-2 rounded-lg text-xs font-bold text-slate-600 hover:text-slate-900";
+        nameRow.classList.add("hidden");
+        passRow.classList.remove("hidden");
+        passInput.required = true;
+        forgotLinkRow.classList.remove("hidden");
+        resetWrap.classList.add("hidden");
+        resetCodeInput.required = false;
+        newPassInput.required = false;
+        submitBtn.innerText = "Sign In & Analyze";
+      }
+    }
+
+    async function handleStocksAuthSubmit(e) {
+      e.preventDefault();
+      const email = document.getElementById("authEmail").value.trim();
+      const password = document.getElementById("authPassword").value;
+      const displayName = document.getElementById("authDisplayName").value.trim();
+      const resetCode = document.getElementById("authResetCode").value.trim();
+      const newPassword = document.getElementById("authNewPassword").value;
+      const submitBtn = document.getElementById("authSubmitBtn");
+      const infoBox = document.getElementById("stocksAuthInfo");
+      setAuthError("");
+
+      submitBtn.disabled = true;
+      try {
+        if (currentStocksAuthTab === "forgot_request") {
+          const res = await fetch("/api/auth/forgot-password", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ email, sourceApp: "stocks" })
+          });
+          const data = await res.json();
+          if (!res.ok) throw new Error(data.error || "Unable to request reset code");
+          switchStocksAuthTab("forgot_verify");
+          if (infoBox) {
+            infoBox.innerText = data.message || "Enter your 6-digit reset code and choose a new passcode.";
+            infoBox.classList.remove("hidden");
+          }
+          return;
+        }
+
+        if (currentStocksAuthTab === "forgot_verify") {
+          const res = await fetch("/api/auth/reset-password", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ email, code: resetCode, newPassword, sourceApp: "stocks" })
+          });
+          const data = await res.json();
+          if (!res.ok) throw new Error(data.error || "Unable to reset passcode");
+          setAuthToken(data.token);
+          hideAuthModal(data.profile);
+          searchTicker(currentTicker || "AAPL");
+          return;
+        }
+
+        const endpoint = currentStocksAuthTab === "register" ? "/api/auth/register" : "/api/auth/login";
+        const payload = currentStocksAuthTab === "register"
+          ? { email, password, displayName, sourceApp: "stocks" }
+          : { email, password, sourceApp: "stocks" };
+
+        const res = await fetch(endpoint, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload)
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || "Authentication failed");
+        setAuthToken(data.token);
+        hideAuthModal(data.profile);
+        searchTicker(currentTicker || "AAPL");
+      } catch (err) {
+        setAuthError(err.message || "Unable to sign in.");
+      } finally {
+        submitBtn.disabled = false;
+      }
+    }
+
+    function signOutStocks() {
+      clearAuthToken();
+      showAuthModal("Signed out. Sign in again to access Stock & Option Analysis.");
+    }
+
+    async function authFetch(url, options = {}) {
+      const token = getAuthToken();
+      const headers = Object.assign({}, options.headers || {});
+      if (token) headers["Authorization"] = `Bearer ${token}`;
+      const res = await fetch(url, Object.assign({}, options, { headers }));
+      if (res.status === 401) {
+        clearAuthToken();
+        showAuthModal("Your session expired or requires a registered kash.sh account.");
+        throw new Error("Authentication required");
+      }
+      return res;
+    }
+
+    async function verifyStocksAuthAndInit() {
+      fetch("/api/analytics/track", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          app: "stocks",
+          eventType: "page_view",
+          path: "/stocks/",
+          referrer: document.referrer || null
+        })
+      }).catch(() => {});
+
+      const token = getAuthToken();
+      if (!token) {
+        showAuthModal();
+        return;
+      }
+      try {
+        const res = await fetch("/api/auth/me", {
+          headers: { "Authorization": `Bearer ${token}` }
+        });
+        if (!res.ok) throw new Error("Session invalid");
+        const data = await res.json();
+        hideAuthModal(data.profile);
+        searchTicker("AAPL");
+      } catch {
+        clearAuthToken();
+        showAuthModal();
+      }
+    }
+
+    window.addEventListener("DOMContentLoaded", verifyStocksAuthAndInit);
   </script>
+
+  <!-- Mandatory Registration & Sign-In Modal -->
+  <div id="stocksAuthModal" class="fixed inset-0 z-[100] flex items-center justify-center bg-slate-900/75 backdrop-blur-md p-4">
+    <div class="w-full max-w-md bg-white rounded-2xl border border-slate-200 shadow-2xl p-6 space-y-4">
+      <div class="flex items-center justify-between border-b border-slate-100 pb-3">
+        <div>
+          <span class="text-[11px] font-bold uppercase tracking-widest text-blue-600 block">kash.sh Member Access</span>
+          <h2 class="text-xl font-extrabold text-slate-900">Stock &amp; Options Analyzer</h2>
+        </div>
+        <a href="/" class="text-xs font-semibold text-slate-500 hover:text-blue-600">← kash.sh</a>
+      </div>
+
+      <p class="text-xs text-slate-600 leading-relaxed">
+        Sign in or create a free <b>kash.sh</b> account (shared across all <b>kash.sh</b> apps). We only ask for signup to thwart robots and keep this space humans-only — everything here runs completely free as an after-work hobby with zero ads and zero donations.
+      </p>
+
+      <div class="grid grid-cols-2 gap-1.5 bg-slate-100 p-1 rounded-xl">
+        <button id="authTabLogin" type="button" onclick="switchStocksAuthTab('login')" class="py-2 rounded-lg text-xs font-bold bg-blue-600 text-white shadow">Sign In</button>
+        <button id="authTabRegister" type="button" onclick="switchStocksAuthTab('register')" class="py-2 rounded-lg text-xs font-bold text-slate-600 hover:text-slate-900">Create Account</button>
+      </div>
+
+      <div id="stocksAuthError" class="hidden p-2.5 rounded-xl bg-rose-50 border border-rose-200 text-xs font-medium text-rose-700"></div>
+      <div id="stocksAuthInfo" class="hidden p-2.5 rounded-xl bg-blue-50 border border-blue-200 text-xs font-medium text-blue-800"></div>
+
+      <form onsubmit="handleStocksAuthSubmit(event)" class="space-y-3">
+        <div id="authNameRow" class="hidden">
+          <label class="block text-[11px] font-bold uppercase tracking-wider text-slate-500 mb-1">Display Name</label>
+          <input id="authDisplayName" type="text" placeholder="e.g. Kash" class="w-full px-3 py-2 text-sm border border-slate-300 rounded-xl focus:ring-2 focus:ring-blue-500 focus:outline-none">
+        </div>
+        <div>
+          <label class="block text-[11px] font-bold uppercase tracking-wider text-slate-500 mb-1">Email</label>
+          <input id="authEmail" type="email" required placeholder="you@domain.com" class="w-full px-3 py-2 text-sm border border-slate-300 rounded-xl focus:ring-2 focus:ring-blue-500 focus:outline-none">
+        </div>
+        <div id="authPasswordRow">
+          <div class="flex items-center justify-between mb-1">
+            <label class="block text-[11px] font-bold uppercase tracking-wider text-slate-500">Passcode (min 4 chars)</label>
+            <button id="authForgotLinkRow" type="button" onclick="switchStocksAuthTab('forgot_request')" class="text-[11px] font-semibold text-blue-600 hover:underline">Forgot passcode?</button>
+          </div>
+          <input id="authPassword" type="password" required minlength="4" placeholder="••••••••" class="w-full px-3 py-2 text-sm border border-slate-300 rounded-xl focus:ring-2 focus:ring-blue-500 focus:outline-none">
+        </div>
+        <div id="authResetFields" class="hidden space-y-3">
+          <div>
+            <label class="block text-[11px] font-bold uppercase tracking-wider text-slate-500 mb-1">6-Digit Reset Code</label>
+            <input id="authResetCode" type="text" inputmode="numeric" maxlength="6" placeholder="123456" class="w-full px-3 py-2 text-sm font-mono tracking-widest border border-slate-300 rounded-xl focus:ring-2 focus:ring-blue-500 focus:outline-none">
+          </div>
+          <div>
+            <label class="block text-[11px] font-bold uppercase tracking-wider text-slate-500 mb-1">New Passcode (min 4 chars)</label>
+            <input id="authNewPassword" type="password" minlength="4" placeholder="••••••••" class="w-full px-3 py-2 text-sm border border-slate-300 rounded-xl focus:ring-2 focus:ring-blue-500 focus:outline-none">
+          </div>
+        </div>
+        <button id="authSubmitBtn" type="submit" class="w-full py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-bold text-sm shadow transition">Sign In &amp; Analyze</button>
+      </form>
+    </div>
+  </div>
 </body>
 </html>

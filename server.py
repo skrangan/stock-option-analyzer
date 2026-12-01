@@ -4,17 +4,96 @@ Provides fast, asynchronous REST APIs for stock data, historical charts,
 and real-time option purchase evaluation.
 """
 
-from fastapi import FastAPI, HTTPException, Query
+from fastapi import Depends, FastAPI, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
+import base64
+import hashlib
+import hmac
+import json
 import os
 import math
+import threading
+import time
+import urllib.request
 import numpy as np
 import stock_core as sc
 import options_core as oc
 import pandas as pd
 from datetime import datetime, date
+
+JWT_SECRET = os.environ.get("JWT_SECRET", "")
+ANALYTICS_TRACK_URL = os.environ.get("ANALYTICS_TRACK_URL", "http://127.0.0.1:5001/api/analytics/track")
+
+
+def _b64url_decode(segment: str) -> bytes:
+    padding = "=" * (-len(segment) % 4)
+    return base64.urlsafe_b64decode((segment + padding).encode("utf-8"))
+
+
+def verify_jwt_token(token: str) -> dict:
+    if not JWT_SECRET:
+        raise HTTPException(status_code=503, detail="Authentication secret not configured")
+    parts = token.split(".")
+    if len(parts) != 3:
+        raise HTTPException(status_code=401, detail="Invalid authentication token")
+    header_b64, payload_b64, sig_b64 = parts
+    try:
+        header = json.loads(_b64url_decode(header_b64))
+        if header.get("alg") != "HS256":
+            raise HTTPException(status_code=401, detail="Unsupported token algorithm")
+        signing_input = f"{header_b64}.{payload_b64}".encode("utf-8")
+        expected_sig = base64.urlsafe_b64encode(
+            hmac.new(JWT_SECRET.encode("utf-8"), signing_input, hashlib.sha256).digest()
+        ).rstrip(b"=").decode("utf-8")
+        if not hmac.compare_digest(expected_sig, sig_b64):
+            raise HTTPException(status_code=401, detail="Invalid token signature")
+        payload = json.loads(_b64url_decode(payload_b64))
+        exp = payload.get("exp")
+        if not isinstance(exp, (int, float)) or exp <= time.time():
+            raise HTTPException(status_code=401, detail="Session expired. Please sign in again.")
+        return payload
+    except HTTPException:
+        raise
+    except Exception:
+        raise HTTPException(status_code=401, detail="Invalid or corrupted session token")
+
+
+def require_registered_user(request: Request) -> dict:
+    auth_header = request.headers.get("authorization") or ""
+    if not auth_header.startswith("Bearer "):
+        raise HTTPException(
+            status_code=401,
+            detail="Authentication required. Please register or sign in to use Stock & Option Analysis.",
+        )
+    token = auth_header.split(" ", 1)[1].strip()
+    if not token:
+        raise HTTPException(status_code=401, detail="Missing session token")
+    return verify_jwt_token(token)
+
+
+def emit_analytics_event(event_type: str, meta: dict, user_id: str | None = None):
+    def _send():
+        try:
+            payload = json.dumps({
+                "app": "stocks",
+                "eventType": event_type,
+                "path": "/stocks/",
+                "meta": meta,
+                "userId": user_id,
+            }).encode("utf-8")
+            req = urllib.request.Request(
+                ANALYTICS_TRACK_URL,
+                data=payload,
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            urllib.request.urlopen(req, timeout=1.5).close()
+        except Exception:
+            pass
+
+    threading.Thread(target=_send, daemon=True).start()
 
 def sanitize_for_json(obj):
     if isinstance(obj, dict):
@@ -68,13 +147,23 @@ def get_cached_analysis(symbol: str, force_refresh: bool = False):
     }
     return analysis, now
 
+@app.get("/api/health")
+def health():
+    return {"status": "online", "service": "Stock & Option Analyzer", "auth": "required"}
+
+
 @app.get("/api/stock/{symbol}")
-def get_stock(symbol: str, refresh: bool = Query(False)):
+def get_stock(
+    symbol: str,
+    refresh: bool = Query(False),
+    user: dict = Depends(require_registered_user),
+):
     """
     Get full stock statistics, growth rates, volume, 2-week outlook, and quarterly results.
-    Pass ?refresh=true to bust the cache and force an immediate live market fetch.
+    Requires registered user JWT. Pass ?refresh=true to bust the cache.
     """
     try:
+        emit_analytics_event("stock_query", {"symbol": symbol.strip().upper()}, user.get("id"))
         analysis, fetched_at = get_cached_analysis(symbol, force_refresh=refresh)
         raw = analysis["raw"]
         
@@ -111,7 +200,11 @@ def get_stock(symbol: str, refresh: bool = Query(False)):
         raise HTTPException(status_code=404, detail=f"Could not fetch stock data for '{symbol}': {str(e)}")
 
 @app.get("/api/chart/{symbol}")
-def get_chart_data(symbol: str, period: str = Query("6M", pattern="^(1W|1M|3M|6M|1Y|2Y|5Y|YTD)$")):
+def get_chart_data(
+    symbol: str,
+    period: str = Query("6M", pattern="^(1W|1M|3M|6M|1Y|2Y|5Y|YTD)$"),
+    _user: dict = Depends(require_registered_user),
+):
     """
     Get sliced historical chart data with cumulative % growth, volume, and moving averages.
     """
@@ -145,7 +238,7 @@ def get_chart_data(symbol: str, period: str = Query("6M", pattern="^(1W|1M|3M|6M
         raise HTTPException(status_code=400, detail=str(e))
 
 @app.get("/api/options/expirations/{symbol}")
-def get_expirations(symbol: str):
+def get_expirations(symbol: str, _user: dict = Depends(require_registered_user)):
     """
     Get list of available real-market expiration dates.
     """
@@ -164,7 +257,7 @@ def get_expirations(symbol: str):
         raise HTTPException(status_code=400, detail=str(e))
 
 @app.get("/api/options/chain/{symbol}")
-def get_chain(symbol: str, expiration: str):
+def get_chain(symbol: str, expiration: str, _user: dict = Depends(require_registered_user)):
     """
     Get calls and puts strike quotes for a specific expiration date.
     """
@@ -181,13 +274,19 @@ def analyze_option(
     strike: float = Query(...),
     bid: float = Query(...),
     expiration: str = Query(...),
-    contracts: int = Query(1, ge=1, le=1000)
+    contracts: int = Query(1, ge=1, le=1000),
+    user: dict = Depends(require_registered_user),
 ):
     """
     Evaluate an option purchase: Breakeven, Greeks, PoP, P&L curve, and Buy/Avoid recommendation.
     """
     try:
         option_type = option_type.lower()
+        emit_analytics_event(
+            "option_analyze",
+            {"symbol": symbol.strip().upper(), "option_type": option_type, "strike": strike},
+            user.get("id"),
+        )
         analysis, _ = get_cached_analysis(symbol)
         curr_price = analysis["raw"]["current_price"]
         outlook = analysis["outlook"]
