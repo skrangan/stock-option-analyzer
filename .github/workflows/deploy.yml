@@ -1,0 +1,60 @@
+name: Deploy Stock & Options Analyzer
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: deploy-stocks
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Syntax-check Python modules
+        run: |
+          python -m py_compile server.py stock_core.py options_core.py api_v1_cache.py api_v1_auth.py api_v1_router.py mcp_server.py
+
+      - name: Package artifacts
+        run: |
+          mkdir -p /tmp/stage/static
+          cp server.py stock_core.py options_core.py api_v1_cache.py api_v1_auth.py api_v1_router.py mcp_server.py requirements.txt /tmp/stage/
+          cp -R static/. /tmp/stage/static/
+          tar -C /tmp/stage -czf /tmp/stocks_deploy.tar.gz .
+
+      - name: Configure SSH
+        run: |
+          mkdir -p ~/.ssh
+          chmod 700 ~/.ssh
+          printf '%s\n' "${{ secrets.VM_SSH_KEY }}" > ~/.ssh/id_ed25519
+          chmod 600 ~/.ssh/id_ed25519
+          printf '%s\n' "${{ secrets.VM_KNOWN_HOSTS }}" > ~/.ssh/known_hosts
+          chmod 644 ~/.ssh/known_hosts
+
+      - name: Upload & deploy to kash-sh-vm
+        run: |
+          scp -o StrictHostKeyChecking=yes /tmp/stocks_deploy.tar.gz "${{ secrets.VM_USER }}@${{ secrets.VM_HOST }}:/tmp/stocks_deploy.tar.gz"
+          ssh -o StrictHostKeyChecking=yes "${{ secrets.VM_USER }}@${{ secrets.VM_HOST }}" 'set -e
+            rm -rf /tmp/stocks_extract && mkdir -p /tmp/stocks_extract
+            tar -xzf /tmp/stocks_deploy.tar.gz -C /tmp/stocks_extract
+            cp -R /tmp/stocks_extract/. /opt/stocks-analyzer/
+            /opt/stocks-analyzer/venv/bin/pip install --quiet -r /opt/stocks-analyzer/requirements.txt
+            sudo systemctl restart stocks-kash
+            sleep 3
+            systemctl is-active stocks-kash
+            rm -rf /tmp/stocks_extract /tmp/stocks_deploy.tar.gz'
+
+      - name: Verify live API
+        run: |
+          curl -fsS https://kash.sh/api/v1/health | grep -q '"status"'
+          curl -fsS https://kash.sh/api/v1/openapi.json | grep -q '"3.1.0"'
+          curl -fsS https://kash.sh/stocks/ | grep -q 'chainSummaryCard'
+          echo "LIVE_VERIFY_OK"
