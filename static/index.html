@@ -70,6 +70,7 @@
         <input type="text" id="desktopTickerInput" value="AAPL" placeholder="Search Symbol..." class="w-36 uppercase px-3 py-1.5 text-sm font-bold border border-slate-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:outline-none">
         <button onclick="searchTicker(document.getElementById('desktopTickerInput').value)" class="bg-blue-600 hover:bg-blue-700 text-white px-4 py-1.5 rounded-lg text-sm font-semibold shadow-sm transition">Analyze</button>
         <div id="userBadgeWrap" class="hidden items-center space-x-1.5 pl-2 border-l border-slate-200">
+          <button onclick="openApiKeysModal()" class="text-xs font-bold text-cyan-800 bg-cyan-50 hover:bg-cyan-100 border border-cyan-200 px-2.5 py-1 rounded-full transition">🤖 API &amp; MCP</button>
           <span id="userDisplayName" class="text-xs font-semibold text-emerald-700 bg-emerald-50 border border-emerald-200 px-2.5 py-1 rounded-full">Member</span>
           <button onclick="signOutStocks()" class="text-xs font-semibold text-slate-500 hover:text-rose-600 px-2 py-1 rounded-lg hover:bg-slate-100 transition">Sign Out</button>
         </div>
@@ -114,7 +115,7 @@
           <div id="stockPrice" class="text-3xl sm:text-4xl font-extrabold text-slate-900">$329.40</div>
           <div id="stockDelta" class="text-sm sm:text-base font-bold text-rose-600 mt-0.5">-$9.00 (-2.66%)</div>
           <div class="flex items-center space-x-2 mt-1.5 text-xs text-slate-400">
-            <span class="inline-flex items-center"><span class="w-2 h-2 bg-emerald-500 rounded-full mr-1.5 animate-pulse"></span>Live • <span id="lastUpdatedTime">Just now</span></span>
+            <span id="freshnessBadge" class="inline-flex items-center"><span id="freshnessDot" class="w-2 h-2 bg-amber-400 rounded-full mr-1.5"></span><span id="freshnessPrefix">Sample snapshot (static)</span> • <span id="lastUpdatedTime">Sign in for live data</span></span>
             <button onclick="refreshCurrentStock()" class="text-blue-600 hover:text-blue-800 font-bold hover:underline">🔄 Refresh</button>
           </div>
         </div>
@@ -407,6 +408,64 @@
           </div>
         </div>
 
+        <!-- Path A: Live Option Chain Intelligence (Greeks, IV, Expected Move, Max Pain, P/C Ratio, GEX) -->
+        <div id="chainSummaryCard" class="card p-5 border-t-4 border-indigo-500">
+          <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2 mb-4">
+            <div>
+              <span class="text-[11px] font-extrabold uppercase tracking-wider text-indigo-600">Chain Analytics · Selected Expiry</span>
+              <h3 class="text-lg font-extrabold text-slate-900">ATM Greeks, Max Pain, Expected Move &amp; Dealer GEX</h3>
+            </div>
+            <span id="chainVerdictBadge" class="inline-flex items-center px-3 py-1 rounded-full text-xs font-bold bg-slate-100 text-slate-700 border border-slate-200">Loading chain...</span>
+          </div>
+
+          <div class="grid grid-cols-2 md:grid-cols-5 gap-3 mb-4">
+            <div class="bg-slate-50 rounded-xl p-3 border border-slate-200/80">
+              <div class="text-[10px] font-bold uppercase text-slate-500">ATM Chain IV</div>
+              <div id="chainIV" class="text-lg font-extrabold text-slate-900 mt-0.5">--</div>
+              <div class="text-[10px] text-slate-400">IV Rank: N/A (Yahoo)</div>
+            </div>
+            <div class="bg-slate-50 rounded-xl p-3 border border-slate-200/80">
+              <div class="text-[10px] font-bold uppercase text-slate-500">Expected Move</div>
+              <div id="chainExpMove" class="text-lg font-extrabold text-blue-700 mt-0.5">--</div>
+              <div id="chainExpRange" class="text-[10px] text-slate-500">--</div>
+            </div>
+            <div class="bg-slate-50 rounded-xl p-3 border border-slate-200/80">
+              <div class="text-[10px] font-bold uppercase text-slate-500">Max Pain</div>
+              <div id="chainMaxPain" class="text-lg font-extrabold text-slate-900 mt-0.5">--</div>
+              <div class="text-[10px] text-slate-400">Min OI payout strike</div>
+            </div>
+            <div class="bg-slate-50 rounded-xl p-3 border border-slate-200/80">
+              <div class="text-[10px] font-bold uppercase text-slate-500">Put / Call Ratio</div>
+              <div id="chainPCR" class="text-lg font-extrabold text-slate-900 mt-0.5">--</div>
+              <div id="chainPCROI" class="text-[10px] text-slate-500">OI: --</div>
+            </div>
+            <div class="bg-slate-50 rounded-xl p-3 border border-slate-200/80 col-span-2 md:col-span-1">
+              <div class="text-[10px] font-bold uppercase text-slate-500">Dealer Net GEX</div>
+              <div id="chainGEX" class="text-lg font-extrabold text-slate-900 mt-0.5">--</div>
+              <div id="chainGEXMeta" class="text-[10px] text-slate-500">per 1% move</div>
+            </div>
+          </div>
+
+          <div class="overflow-x-auto">
+            <table class="w-full text-xs text-left border-collapse">
+              <thead>
+                <tr class="border-b border-slate-200 text-slate-500 uppercase">
+                  <th class="py-1.5 pr-3">ATM Side</th>
+                  <th class="py-1.5 pr-3">Delta</th>
+                  <th class="py-1.5 pr-3">Gamma</th>
+                  <th class="py-1.5 pr-3">Theta ($/day)</th>
+                  <th class="py-1.5 pr-3">Vega (/1% IV)</th>
+                  <th class="py-1.5 pr-3">Rho (/1% r)</th>
+                </tr>
+              </thead>
+              <tbody id="chainGreeksBody" class="divide-y divide-slate-100 font-mono text-slate-800">
+                <tr><td colspan="6" class="py-2 text-slate-400 font-sans">Select an expiration to inspect ATM Greeks.</td></tr>
+              </tbody>
+            </table>
+          </div>
+          <p id="chainRationale" class="text-xs text-slate-500 mt-2.5"></p>
+        </div>
+
         <!-- "Should I Buy This Option?" Verdict Card -->
         <div id="optionVerdictCard" class="card p-5 border-l-8 border-amber-500 bg-amber-50/30">
           <div class="flex items-center justify-between">
@@ -553,6 +612,22 @@
 
     </div>
   </main>
+
+  <!-- AI Agent MCP & API Callout Strip -->
+  <section class="max-w-7xl mx-auto w-full px-4 sm:px-6 mb-4">
+    <div class="rounded-2xl bg-gradient-to-r from-slate-900 via-slate-800 to-blue-950 text-white p-4 sm:p-5 border border-slate-700 flex flex-col md:flex-row md:items-center justify-between gap-3 shadow-sm">
+      <div>
+        <div class="text-[11px] font-bold uppercase tracking-widest text-cyan-300">AI Agent &amp; Developer Access · MCP + REST API v1</div>
+        <p class="text-xs sm:text-sm text-slate-200 mt-0.5">
+          Connect your agent directly via Streamable HTTP MCP at <code class="bg-white/10 px-1.5 py-0.5 rounded font-mono text-cyan-300">https://kash.sh/mcp</code> or REST API <code class="bg-white/10 px-1.5 py-0.5 rounded font-mono text-cyan-300">/api/v1</code> — no scraping required.
+        </p>
+      </div>
+      <div class="flex items-center space-x-2 shrink-0">
+        <button onclick="openApiKeysModal()" class="px-3.5 py-1.5 rounded-lg bg-cyan-400 hover:bg-cyan-300 text-slate-950 text-xs font-extrabold transition">Manage API / MCP Keys</button>
+        <a href="/api/v1/openapi.json" target="_blank" rel="noopener noreferrer" class="px-3 py-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-white border border-white/20 text-xs font-mono font-semibold transition">OpenAPI 3.1</a>
+      </div>
+    </div>
+  </section>
 
   <!-- Footer -->
   <footer class="bg-white border-t border-slate-200 py-5 px-6">
@@ -720,6 +795,9 @@
 
       if (data.last_updated) {
         setEl("lastUpdatedTime", data.last_updated);
+        setEl("freshnessPrefix", "Live");
+        const dot = document.getElementById("freshnessDot");
+        if (dot) dot.className = "w-2 h-2 bg-emerald-500 rounded-full mr-1.5 animate-pulse";
       }
 
       // Growth
@@ -999,8 +1077,59 @@
         if (!res.ok) throw new Error("Could not evaluate option");
         const trade = await res.json();
         renderOptionResults(trade);
+        loadOptionsSummary(currentTicker, exp);
       } catch (err) {
         console.error("Option analyze error:", err);
+      }
+    }
+
+    async function loadOptionsSummary(symbol, expiration) {
+      const badge = document.getElementById("chainVerdictBadge");
+      const rationaleEl = document.getElementById("chainRationale");
+      try {
+        const res = await authFetch(`api/options/summary/${symbol}?expiration=${encodeURIComponent(expiration || "")}`);
+        if (!res.ok) throw new Error("Chain unavailable");
+        const s = await res.json();
+        if (!s.available) {
+          if (badge) badge.innerText = "Chain Unavailable";
+          if (rationaleEl) rationaleEl.innerText = "Listed option chain data not available for this ticker/expiry.";
+          return;
+        }
+        const setT = (id, v) => { const el = document.getElementById(id); if (el) el.innerText = v; };
+        setT("chainIV", safeNum(s.implied_volatility_pct) ? `${Number(s.implied_volatility_pct).toFixed(1)}%` : "N/A");
+        if (s.expected_move) {
+          setT("chainExpMove", `±$${Number(s.expected_move.amount).toFixed(2)} (±${Number(s.expected_move.pct).toFixed(1)}%)`);
+          setT("chainExpRange", `$${Number(s.expected_move.low).toFixed(2)} – $${Number(s.expected_move.high).toFixed(2)}`);
+        }
+        setT("chainMaxPain", safeNum(s.max_pain) ? `$${Number(s.max_pain).toFixed(2)}` : "N/A");
+        if (s.put_call_ratio) {
+          setT("chainPCR", safeNum(s.put_call_ratio.volume) ? `Vol: ${Number(s.put_call_ratio.volume).toFixed(2)}` : "Vol: N/A");
+          setT("chainPCROI", safeNum(s.put_call_ratio.open_interest) ? `OI: ${Number(s.put_call_ratio.open_interest).toFixed(2)}` : "OI: N/A");
+        }
+        if (s.gex) {
+          const gVal = Number(s.gex.net || 0);
+          const absG = Math.abs(gVal);
+          const fmtG = absG >= 1e9 ? `${(gVal/1e9).toFixed(2)}B` : absG >= 1e6 ? `${(gVal/1e6).toFixed(2)}M` : absG >= 1e3 ? `${(gVal/1e3).toFixed(1)}K` : gVal.toFixed(0);
+          setT("chainGEX", `${gVal >= 0 ? '+' : ''}$${fmtG}`);
+          setT("chainGEXMeta", `${s.gex.regime} · Flip ${safeNum(s.gex.flip_level) ? '$' + Number(s.gex.flip_level).toFixed(2) : 'N/A'} · Call ${safeNum(s.gex.largest_call_wall) ? '$' + s.gex.largest_call_wall : '-'} / Put ${safeNum(s.gex.largest_put_wall) ? '$' + s.gex.largest_put_wall : '-'}`);
+        }
+        if (badge) {
+          badge.innerText = s.verdict_label || "Neutral";
+          badge.className = s.verdict === "sell_premium"
+            ? "inline-flex items-center px-3 py-1 rounded-full text-xs font-bold bg-amber-100 text-amber-900 border border-amber-300"
+            : s.verdict === "buy_premium"
+            ? "inline-flex items-center px-3 py-1 rounded-full text-xs font-bold bg-emerald-100 text-emerald-900 border border-emerald-300"
+            : "inline-flex items-center px-3 py-1 rounded-full text-xs font-bold bg-slate-100 text-slate-700 border border-slate-200";
+        }
+        const tbody = document.getElementById("chainGreeksBody");
+        if (tbody && s.atm_greeks) {
+          const k = s.atm_greeks.strike;
+          const row = (label, g, cls) => `<tr><td class="py-1.5 pr-3 font-sans font-bold ${cls}">${label} ($${k})</td><td class="py-1.5 pr-3">${g.delta}</td><td class="py-1.5 pr-3">${g.gamma}</td><td class="py-1.5 pr-3">${g.theta}</td><td class="py-1.5 pr-3">${g.vega}</td><td class="py-1.5 pr-3">${g.rho}</td></tr>`;
+          tbody.innerHTML = row("Call", s.atm_greeks.call, "text-emerald-700") + row("Put", s.atm_greeks.put, "text-rose-700");
+        }
+        if (rationaleEl) rationaleEl.innerText = (s.verdict_rationale || []).join(" · ");
+      } catch (err) {
+        if (badge) badge.innerText = "Chain Unavailable";
       }
     }
 
@@ -1516,6 +1645,91 @@
       }
     }
 
+    async function openApiKeysModal() {
+      const m = document.getElementById("apiKeysModal");
+      if (!m) return;
+      m.classList.remove("hidden");
+      document.getElementById("newKeyBanner").classList.add("hidden");
+      await loadMemberKeys();
+    }
+
+    function closeApiKeysModal() {
+      const m = document.getElementById("apiKeysModal");
+      if (m) m.classList.add("hidden");
+    }
+
+    function copyText(txt, btnId) {
+      navigator.clipboard.writeText(txt).then(() => {
+        const b = btnId ? document.getElementById(btnId) : null;
+        if (b) {
+          const old = b.innerText;
+          b.innerText = "Copied!";
+          setTimeout(() => { b.innerText = old; }, 1600);
+        }
+      });
+    }
+
+    async function loadMemberKeys() {
+      const listEl = document.getElementById("apiKeysList");
+      const metaEl = document.getElementById("apiKeyQuotaNote");
+      try {
+        const res = await authFetch("api/keys");
+        if (!res.ok) throw new Error("Unable to load API keys");
+        const d = await res.json();
+        if (metaEl) {
+          metaEl.innerText = d.is_owner
+            ? "Owner tier: unlimited active keys & no rate limit."
+            : `Member tier: up to ${d.max_active_keys} active keys · ${d.default_rpm} req/min (free, humans-only).`;
+        }
+        if (!d.keys || !d.keys.length) {
+          listEl.innerHTML = `<p class="text-xs text-slate-400 py-3 text-center">No API keys created yet. Generate one above to connect your agent.</p>`;
+          return;
+        }
+        listEl.innerHTML = d.keys.map(k => `
+          <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2 p-3 rounded-xl border border-slate-200 bg-slate-50 text-xs">
+            <div>
+              <div class="font-bold text-slate-900">${k.label} ${k.revoked_at ? '<span class="ml-1 px-1.5 py-0.5 rounded bg-rose-100 text-rose-700 text-[10px]">Revoked</span>' : '<span class="ml-1 px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-700 text-[10px]">Active</span>'}</div>
+              <div class="font-mono text-slate-600 mt-0.5">${k.key_prefix}… · ${k.rate_limit_exempt ? 'Unlimited' : k.rate_limit_rpm + ' rpm'}</div>
+              <div class="text-[11px] text-slate-400 mt-0.5">Scopes: ${(k.scopes || []).join(", ")} · Last used: ${k.last_used_at ? new Date(k.last_used_at).toLocaleString() : 'Never'}</div>
+            </div>
+            ${k.revoked_at ? '' : `<button onclick="revokeMemberKey('${k.id}')" class="px-2.5 py-1 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 font-bold shrink-0">Revoke</button>`}
+          </div>
+        `).join("");
+      } catch (err) {
+        listEl.innerHTML = `<p class="text-xs text-rose-600 py-2">${err.message || 'Sign in to manage keys.'}</p>`;
+      }
+    }
+
+    async function createMemberKey(e) {
+      e.preventDefault();
+      const label = document.getElementById("newKeyLabel").value.trim() || "Agent Key";
+      const scopes = Array.from(document.querySelectorAll('input[name="newKeyScope"]:checked')).map(c => c.value);
+      const errEl = document.getElementById("apiKeysErr");
+      errEl.classList.add("hidden");
+      try {
+        const res = await authFetch("api/keys", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ label, scopes })
+        });
+        const d = await res.json();
+        if (!res.ok) throw new Error(d.detail || "Failed to create key");
+        document.getElementById("newKeyPlaintext").innerText = d.plaintext_key;
+        document.getElementById("newKeyBanner").classList.remove("hidden");
+        document.getElementById("newKeyLabel").value = "";
+        await loadMemberKeys();
+      } catch (err) {
+        errEl.innerText = err.message;
+        errEl.classList.remove("hidden");
+      }
+    }
+
+    async function revokeMemberKey(id) {
+      if (!confirm("Revoke this API key immediately? Agents using it will stop working.")) return;
+      await authFetch(`api/keys/${encodeURIComponent(id)}`, { method: "DELETE" });
+      await loadMemberKeys();
+    }
+
     window.addEventListener("DOMContentLoaded", verifyStocksAuthAndInit);
   </script>
 
@@ -1570,6 +1784,53 @@
         </div>
         <button id="authSubmitBtn" type="submit" class="w-full py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-bold text-sm shadow transition">Sign In &amp; Analyze</button>
       </form>
+    </div>
+  </div>
+
+  <!-- Member API Keys & MCP Setup Modal -->
+  <div id="apiKeysModal" class="hidden fixed inset-0 z-[105] flex items-center justify-center bg-slate-900/75 backdrop-blur-sm p-4">
+    <div class="w-full max-w-2xl bg-white rounded-2xl border border-slate-200 shadow-2xl p-6 space-y-4 max-h-[90vh] overflow-y-auto">
+      <div class="flex items-start justify-between border-b border-slate-100 pb-3">
+        <div>
+          <span class="text-[11px] font-bold uppercase tracking-widest text-cyan-700 block">kash.sh Developer &amp; Agent Access</span>
+          <h2 class="text-xl font-extrabold text-slate-900">API Keys &amp; MCP Server</h2>
+          <p id="apiKeyQuotaNote" class="text-xs text-slate-500 mt-0.5"></p>
+        </div>
+        <button onclick="closeApiKeysModal()" class="text-slate-400 hover:text-slate-700 font-bold text-xl leading-none px-2">&times;</button>
+      </div>
+
+      <div class="p-3 rounded-xl bg-slate-900 text-slate-100 text-xs font-mono space-y-1.5">
+        <div><span class="text-cyan-300 font-bold">MCP URL:</span> https://kash.sh/mcp <span class="text-slate-400">(Streamable HTTP)</span></div>
+        <div><span class="text-cyan-300 font-bold">REST v1:</span> https://kash.sh/api/v1 &nbsp;·&nbsp; <a href="/api/v1/openapi.json" target="_blank" class="text-amber-300 underline">openapi.json</a></div>
+        <div><span class="text-cyan-300 font-bold">Header:</span> Authorization: Bearer kash_live_...</div>
+      </div>
+
+      <div id="apiKeysErr" class="hidden p-2.5 rounded-xl bg-rose-50 border border-rose-200 text-xs font-medium text-rose-700"></div>
+
+      <div id="newKeyBanner" class="hidden p-3 rounded-xl bg-emerald-50 border border-emerald-300 space-y-1.5">
+        <div class="text-xs font-extrabold text-emerald-900">Copy this API key now — it will never be shown again!</div>
+        <div class="flex items-center space-x-2">
+          <code id="newKeyPlaintext" class="flex-1 text-xs font-mono bg-white border border-emerald-200 rounded-lg px-2.5 py-1.5 break-all text-slate-900"></code>
+          <button id="copyNewKeyBtn" type="button" onclick="copyText(document.getElementById('newKeyPlaintext').innerText, 'copyNewKeyBtn')" class="px-3 py-1.5 rounded-lg bg-emerald-600 text-white text-xs font-bold">Copy</button>
+        </div>
+      </div>
+
+      <form onsubmit="createMemberKey(event)" class="p-3.5 rounded-xl border border-slate-200 bg-slate-50/70 space-y-3">
+        <div class="flex flex-col sm:flex-row gap-2">
+          <input id="newKeyLabel" type="text" maxlength="80" placeholder="Key label (e.g. Muse Daily Watch)" class="flex-1 px-3 py-2 text-xs border border-slate-300 rounded-xl focus:ring-2 focus:ring-blue-500 focus:outline-none bg-white">
+          <button type="submit" class="px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold shadow">Generate API Key</button>
+        </div>
+        <div class="flex flex-wrap gap-3 text-xs text-slate-700">
+          <label class="inline-flex items-center gap-1"><input type="checkbox" name="newKeyScope" value="stocks:read" checked> <span>stocks:read</span></label>
+          <label class="inline-flex items-center gap-1"><input type="checkbox" name="newKeyScope" value="options:read" checked> <span>options:read</span></label>
+          <label class="inline-flex items-center gap-1"><input type="checkbox" name="newKeyScope" value="options:simulate" checked> <span>options:simulate</span></label>
+        </div>
+      </form>
+
+      <div>
+        <h3 class="text-xs font-bold uppercase tracking-wider text-slate-500 mb-2">Your Keys</h3>
+        <div id="apiKeysList" class="space-y-2"></div>
+      </div>
     </div>
   </div>
 </body>

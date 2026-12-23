@@ -5,9 +5,10 @@ and real-time option purchase evaluation.
 """
 
 from fastapi import Depends, FastAPI, HTTPException, Query, Request
-from fastapi.middleware.cors import CORSMiddleware
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel
 import base64
 import hashlib
 import hmac
@@ -20,6 +21,9 @@ import urllib.request
 import numpy as np
 import stock_core as sc
 import options_core as oc
+import api_v1_auth as auth_v1
+import api_v1_router as v1_router
+import mcp_server
 import pandas as pd
 from datetime import datetime, date
 
@@ -115,19 +119,37 @@ def sanitize_for_json(obj):
     return obj
 
 app = FastAPI(
-    title="Kasthuri Rangan's Stock Analysis for Option Trading",
-    description="Real-time stock analytics, 2-week outlook, quarterly results, and option P&L simulator.",
-    version="2.0.0"
+    title="kash.sh Stock & Options Quantitative Analyzer",
+    description="Real-time stock analytics, 2-week outlook, quarterly results, Path A options analytics, REST API v1, and MCP server.",
+    version="2.1.0",
+    openapi_url="/api/internal/openapi.json",
 )
 
-# Enable CORS for cross-origin or local network access
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
+
+@app.exception_handler(RequestValidationError)
+async def handle_validation_error(request: Request, exc: RequestValidationError):
+    if request.url.path.startswith("/api/v1/"):
+        rid = v1_router.new_request_id()
+        fields = []
+        for err in exc.errors():
+            loc = [str(x) for x in err.get("loc", []) if x != "body"]
+            fields.append({
+                "field": ".".join(loc) or "body",
+                "type": err.get("type", "invalid"),
+                "reason": err.get("msg", "Invalid value"),
+            })
+        return v1_router.error_response(
+            "invalid_request",
+            "Request validation failed. Check detail.fields for all invalid or unsupported fields.",
+            400,
+            rid,
+            {"fields": fields},
+        )
+    return JSONResponse(status_code=422, content={"detail": exc.errors()})
+
+
+app.include_router(v1_router.router)
+app.include_router(mcp_server.router)
 
 # In-memory LRU cache to prevent rate-limiting (90-second TTL)
 cache = {}
@@ -266,6 +288,86 @@ def get_chain(symbol: str, expiration: str, _user: dict = Depends(require_regist
         return JSONResponse(content=sanitize_for_json(chain))
     except Exception as e:
         raise HTTPException(status_code=400, detail=str(e))
+
+
+@app.get("/api/options/summary/{symbol}")
+def get_options_summary_web(
+    symbol: str,
+    expiration: str = Query(None),
+    _user: dict = Depends(require_registered_user),
+):
+    """
+    Path A Chain Summary (ATM Greeks, Chain IV, Expected Move, Max Pain, Put/Call Ratio, GEX)
+    for the web UI, reusing the exact same service function as /api/v1/stocks/{ticker}/options.
+    """
+    try:
+        sym = symbol.strip().upper()
+        data, _, _, _, _ = v1_router.svc_get_options_summary(sym, expiry=expiration)
+        return JSONResponse(content=sanitize_for_json(data))
+    except v1_router.ApiV1Error as e:
+        raise HTTPException(status_code=e.status_code, detail=e.message)
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
+class CreateApiKeyBody(BaseModel):
+    label: str = "Agent API Key"
+    scopes: list[str] | None = None
+
+
+@app.get("/api/keys")
+def list_member_keys(user: dict = Depends(require_registered_user)):
+    uid = user.get("id")
+    email = user.get("email") or ""
+    if not uid:
+        raise HTTPException(status_code=401, detail="Invalid session user")
+    try:
+        keys = auth_v1.list_api_keys(uid)
+        owner = auth_v1.is_owner_email(email)
+        return JSONResponse(content=sanitize_for_json({
+            "keys": keys,
+            "is_owner": owner,
+            "max_active_keys": None if owner else auth_v1.MAX_MEMBER_ACTIVE_KEYS,
+            "default_rpm": None if owner else auth_v1.DEFAULT_RPM,
+            "valid_scopes": auth_v1.VALID_SCOPES,
+            "mcp_endpoint": "https://kash.sh/mcp",
+            "openapi_url": "https://kash.sh/api/v1/openapi.json",
+        }))
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Failed to list API keys: {str(e)}")
+
+
+@app.post("/api/keys")
+def create_member_key(body: CreateApiKeyBody, user: dict = Depends(require_registered_user)):
+    uid = user.get("id")
+    email = user.get("email") or ""
+    if not uid:
+        raise HTTPException(status_code=401, detail="Invalid session user")
+    try:
+        row = auth_v1.create_api_key(uid, email, body.label, body.scopes)
+        return JSONResponse(status_code=201, content=sanitize_for_json(row))
+    except PermissionError as pe:
+        raise HTTPException(status_code=403, detail=str(pe))
+    except ValueError as ve:
+        raise HTTPException(status_code=400, detail=str(ve))
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Failed to create API key: {str(e)}")
+
+
+@app.delete("/api/keys/{key_id}")
+def revoke_member_key(key_id: str, user: dict = Depends(require_registered_user)):
+    uid = user.get("id")
+    if not uid:
+        raise HTTPException(status_code=401, detail="Invalid session user")
+    try:
+        ok = auth_v1.revoke_api_key(uid, key_id)
+        if not ok:
+            raise HTTPException(status_code=404, detail="API key not found or already revoked")
+        return JSONResponse(content={"ok": True, "id": key_id})
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=f"Failed to revoke API key: {str(e)}")
 
 @app.get("/api/options/analyze")
 def analyze_option(

@@ -7,70 +7,92 @@ Designed to be 100% pickle-serializable for caching with Streamlit.
 import yfinance as yf
 import pandas as pd
 import numpy as np
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta
 import pytz
 
 def get_stock_data(symbol: str) -> dict:
     """
     Fetch comprehensive stock information, historical prices, and raw data.
+    Parallelizes independent Yahoo Finance calls to minimize cold latency.
     Does NOT return any unpicklable session/thread objects.
     """
     symbol = symbol.strip().upper()
     ticker = yf.Ticker(symbol)
-    
-    # Fetch 5 years of daily history for deep analysis and period charts
-    hist = ticker.history(period="5y")
-    
-    if hist.empty:
-        # Fallback test with 1mo
-        hist_check = ticker.history(period="1mo")
-        if hist_check.empty:
-            raise ValueError(f"No trading data found for ticker '{symbol}'. Please check the symbol or exchange.")
-        hist = hist_check
-        
+
+    def _fetch_hist():
+        try:
+            h = ticker.history(period="5y")
+        except Exception:
+            h = pd.DataFrame()
+        if h is None or h.empty:
+            try:
+                h = ticker.history(period="1mo")
+            except Exception:
+                h = pd.DataFrame()
+        return h
+
+    def _fetch_info():
+        try:
+            return ticker.info or {}
+        except Exception:
+            return {}
+
+    def _fetch_fast_info():
+        out = {}
+        try:
+            fi = ticker.fast_info
+            for k in ("lastPrice", "previousClose", "marketCap", "yearHigh", "yearLow", "currency", "exchange"):
+                try:
+                    val = fi[k]
+                    if val is not None and not pd.isna(val):
+                        out[k] = val
+                except Exception:
+                    pass
+        except Exception:
+            pass
+        return out
+
+    def _fetch_earnings():
+        try:
+            return ticker.earnings_dates
+        except Exception:
+            return None
+
+    def _fetch_recs():
+        try:
+            return ticker.recommendations_summary
+        except Exception:
+            return None
+
+    def _fetch_calendar():
+        try:
+            return ticker.calendar
+        except Exception:
+            return None
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        f_hist = pool.submit(_fetch_hist)
+        f_info = pool.submit(_fetch_info)
+        f_fi = pool.submit(_fetch_fast_info)
+        f_ed = pool.submit(_fetch_earnings)
+        f_recs = pool.submit(_fetch_recs)
+        f_cal = pool.submit(_fetch_calendar)
+
+        hist = f_hist.result()
+        info = f_info.result()
+        fast_info = f_fi.result()
+        earnings_dates = f_ed.result()
+        recs_summary = f_recs.result()
+        calendar = f_cal.result()
+
+    if hist is None or hist.empty:
+        raise ValueError(f"No trading data found for ticker '{symbol}'. Please check the symbol or exchange.")
+
     # Drop rows where Close is NaN (e.g. today's unclosed trading row or holidays)
     hist = hist[pd.notna(hist["Close"]) & pd.notna(hist["Open"])]
     if hist.empty:
         raise ValueError(f"No valid historical price bars found for ticker '{symbol}'.")
-        
-    info = {}
-    try:
-        info = ticker.info or {}
-    except Exception:
-        info = {}
-        
-    # Safely query fast_info (resilient to cloud IP rate limiting)
-    fast_info = {}
-    try:
-        fi = ticker.fast_info
-        for k in ("lastPrice", "previousClose", "marketCap", "yearHigh", "yearLow", "currency", "exchange"):
-            try:
-                val = fi[k]
-                if val is not None and not pd.isna(val):
-                    fast_info[k] = val
-            except Exception:
-                pass
-    except Exception:
-        pass
-        
-    # Extract earnings and recommendations safely
-    earnings_dates = None
-    try:
-        earnings_dates = ticker.earnings_dates
-    except Exception:
-        earnings_dates = None
-        
-    recs_summary = None
-    try:
-        recs_summary = ticker.recommendations_summary
-    except Exception:
-        recs_summary = None
-        
-    calendar = None
-    try:
-        calendar = ticker.calendar
-    except Exception:
-        calendar = None
 
     # Latest trading row from validated history
     latest_row = hist.iloc[-1]
@@ -132,6 +154,8 @@ def get_stock_data(symbol: str) -> dict:
         "fifty_two_week_low": low_52,
         "fifty_two_week_position": pos_52,
         "market_cap": market_cap,
+        "shares_outstanding": info.get("sharesOutstanding"),
+        "price_to_sales": info.get("priceToSalesTrailing12Months"),
         "trailing_pe": info.get("trailingPE"),
         "forward_pe": info.get("forwardPE"),
         "peg_ratio": info.get("pegRatio"),
@@ -307,6 +331,16 @@ def calculate_two_week_outlook(hist: pd.DataFrame, curr_price: float, info: dict
     returns = closes.pct_change(fill_method=None).dropna()
     daily_vol = float(returns.tail(20).std()) if len(returns) >= 20 else 0.015
     vol_10d = daily_vol * np.sqrt(10)
+    daily_vol_30 = float(returns.tail(30).std()) if len(returns) >= 20 else daily_vol
+    realized_30d_pct = round(daily_vol_30 * np.sqrt(252) * 100.0, 2)
+    if realized_30d_pct < 15.0:
+        volatility_regime = "low"
+    elif realized_30d_pct <= 30.0:
+        volatility_regime = "normal"
+    elif realized_30d_pct <= 50.0:
+        volatility_regime = "elevated"
+    else:
+        volatility_regime = "high"
     
     # 14-day linear trend velocity
     lookback = min(14, len(closes))
@@ -344,63 +378,83 @@ def calculate_two_week_outlook(hist: pd.DataFrame, curr_price: float, info: dict
     # 6. Composite Score (-100 to +100)
     score = 0
     rationales = []
+    signals = []
     
     if rsi >= 75:
         score -= 15
+        signals.append({"name": "rsi_14", "direction": "bearish", "weight": 0.20, "points": -15})
         rationales.append(f"RSI is {rsi:.1f} (Overbought territory - risk of short-term pullback or consolidation).")
     elif rsi > 55:
         score += 20
+        signals.append({"name": "rsi_14", "direction": "bullish", "weight": 0.20, "points": 20})
         rationales.append(f"RSI is {rsi:.1f} (Healthy upward momentum above the 50 neutral line).")
     elif rsi < 30:
         score += 15
+        signals.append({"name": "rsi_14", "direction": "bullish", "weight": 0.20, "points": 15})
         rationales.append(f"RSI is {rsi:.1f} (Oversold condition - potential technical bounce candidate).")
     elif rsi < 45:
         score -= 15
+        signals.append({"name": "rsi_14", "direction": "bearish", "weight": 0.20, "points": -15})
         rationales.append(f"RSI is {rsi:.1f} (Weak momentum below neutral 50 line).")
     else:
+        signals.append({"name": "rsi_14", "direction": "neutral", "weight": 0.20, "points": 0})
         rationales.append(f"RSI is {rsi:.1f} (Neutral momentum within the 45-55 corridor).")
         
     if curr_price > sma20:
         score += 20
+        signals.append({"name": "price_vs_sma20", "direction": "bullish", "weight": 0.20, "points": 20})
         rationales.append(f"Price is trading +{pct_from_sma20:.1f}% above its 20-Day moving average (${sma20:.2f}), confirming short-term uptrend.")
     else:
         score -= 20
+        signals.append({"name": "price_vs_sma20", "direction": "bearish", "weight": 0.20, "points": -20})
         rationales.append(f"Price is trading {pct_from_sma20:.1f}% below its 20-Day moving average (${sma20:.2f}), signaling short-term pressure.")
         
     if sma20 > sma50:
         score += 15
+        signals.append({"name": "sma20_vs_sma50", "direction": "bullish", "weight": 0.15, "points": 15})
         rationales.append(f"20-Day MA (${sma20:.2f}) is above 50-Day MA (${sma50:.2f}), indicating positive intermediate alignment.")
     else:
         score -= 15
+        signals.append({"name": "sma20_vs_sma50", "direction": "bearish", "weight": 0.15, "points": -15})
         rationales.append(f"20-Day MA (${sma20:.2f}) is below 50-Day MA (${sma50:.2f}), showing bearish intermediate trend alignment.")
         
     if macd_bullish:
         score += 15
+        signals.append({"name": "macd", "direction": "bullish", "weight": 0.15, "points": 15})
         hist_trend = "widening" if latest_hist > 0 else "converging"
         rationales.append(f"MACD line ({latest_macd:.2f}) is above Signal line ({latest_signal:.2f}) with a {hist_trend} positive histogram.")
     else:
         score -= 15
+        signals.append({"name": "macd", "direction": "bearish", "weight": 0.15, "points": -15})
         rationales.append(f"MACD line ({latest_macd:.2f}) is below Signal line ({latest_signal:.2f}), showing negative momentum pressure.")
         
     slope_pct_day = (slope / curr_price) * 100
     if slope_pct_day > 0.15:
         score += 15
+        signals.append({"name": "slope_14d", "direction": "bullish", "weight": 0.15, "points": 15})
         rationales.append(f"14-day price trajectory shows strong upward velocity of {slope_pct_day:+.2f}%/day.")
     elif slope_pct_day < -0.15:
         score -= 15
+        signals.append({"name": "slope_14d", "direction": "bearish", "weight": 0.15, "points": -15})
         rationales.append(f"14-day price trajectory shows downward drag of {slope_pct_day:+.2f}%/day.")
     else:
+        signals.append({"name": "slope_14d", "direction": "neutral", "weight": 0.15, "points": 0})
         rationales.append(f"14-day price trajectory has been relatively flat ({slope_pct_day:+.2f}%/day).")
         
     if analyst_upside_pct is not None:
         if analyst_upside_pct > 10:
             score += 15
+            signals.append({"name": "analyst_upside", "direction": "bullish", "weight": 0.15, "points": 15})
             rationales.append(f"Wall Street consensus 12M target (${target_mean:.2f}) implies +{analyst_upside_pct:.1f}% upside with {num_analysts} analyst ratings.")
         elif analyst_upside_pct < -5:
             score -= 10
+            signals.append({"name": "analyst_upside", "direction": "bearish", "weight": 0.15, "points": -10})
             rationales.append(f"Wall Street target (${target_mean:.2f}) implies {analyst_upside_pct:.1f}% downside from current level.")
         else:
+            signals.append({"name": "analyst_upside", "direction": "neutral", "weight": 0.15, "points": 0})
             rationales.append(f"Wall Street target (${target_mean:.2f}) is near parity ({analyst_upside_pct:+.1f}%).")
+    else:
+        signals.append({"name": "analyst_upside", "direction": "neutral", "weight": 0.15, "points": 0})
             
     score = max(-100, min(100, score))
     
@@ -456,6 +510,9 @@ def calculate_two_week_outlook(hist: pd.DataFrame, curr_price: float, info: dict
         "outlook_desc": outlook_desc,
         "composite_score": score,
         "rationales": rationales,
+        "signals": signals,
+        "realized_30d_pct": realized_30d_pct,
+        "volatility_regime": volatility_regime,
         "current_price": curr_price,
         "projected_target_2w": round(proj_center, 2),
         "expected_range_lower": round(proj_lower, 2),
@@ -500,6 +557,8 @@ def calculate_quarterly_results(earnings_dates: pd.DataFrame, calendar: dict, hi
                     "is_etf_or_fund": False,
                     "next_earnings": {
                         "date": pd.Timestamp(next_d).strftime("%b %d, %Y"),
+                        "date_iso": pd.Timestamp(next_d).strftime("%Y-%m-%d"),
+                        "timing_enum": "unknown",
                         "datetime_full": str(next_d),
                         "days_until": (pd.Timestamp(next_d).date() - datetime.now().date()).days,
                         "eps_estimate": None
@@ -529,15 +588,21 @@ def calculate_quarterly_results(earnings_dates: pd.DataFrame, calendar: dict, hi
         is_exact_time = next_row.name.hour > 0 or next_row.name.minute > 0
         if next_row.name.hour >= 16 or (next_row.name.hour >= 15 and next_row.name.minute >= 30):
             timing_status = "Confirmed by IR (After Market Close)"
+            timing_enum = "after_close"
         elif 0 < next_row.name.hour <= 10:
             timing_status = "Confirmed by IR (Before Market Open)"
+            timing_enum = "before_open"
         elif is_exact_time:
             timing_status = "Scheduled by IR"
+            timing_enum = "during_market"
         else:
             timing_status = "Estimated Calendar Window"
+            timing_enum = "unknown"
 
         next_earnings = {
             "date": next_row.name.strftime("%b %d, %Y"),
+            "date_iso": next_row.name.strftime("%Y-%m-%d"),
+            "timing_enum": timing_enum,
             "datetime_full": next_row.name.strftime("%Y-%m-%d %H:%M %Z"),
             "days_until": days_until,
             "eps_estimate": next_row.get("EPS Estimate") if pd.notna(next_row.get("EPS Estimate")) else None,
@@ -589,8 +654,19 @@ def calculate_quarterly_results(earnings_dates: pd.DataFrame, calendar: dict, hi
             else:
                 beat_status = "Met"
                 
+        rx_timing_enum = "unknown"
+        if ed_dt.hour > 0 or ed_dt.minute > 0:
+            if is_after_market:
+                rx_timing_enum = "after_close"
+            elif ed_dt.hour <= 10:
+                rx_timing_enum = "before_open"
+            else:
+                rx_timing_enum = "during_market"
+
         rx_data = {
             "date": ed_dt.strftime("%b %d, %Y"),
+            "date_iso": ed_dt.strftime("%Y-%m-%d"),
+            "timing_enum": rx_timing_enum,
             "datetime_full": ed_dt.strftime("%Y-%m-%d %H:%M %Z"),
             "timing": "After Market Close" if is_after_market else "Before Market Open",
             "eps_estimate": eps_est_val,
@@ -648,7 +724,7 @@ def calculate_quarterly_results(earnings_dates: pd.DataFrame, calendar: dict, hi
         last_dt = sorted_past.index[0]
         last_earnings = evaluate_earnings_reaction(last_dt, sorted_past.iloc[0])
         
-        for dt_idx, row_data in sorted_past.head(6).iterrows():
+        for dt_idx, row_data in sorted_past.head(8).iterrows():
             historical_list.append(evaluate_earnings_reaction(dt_idx, row_data))
             
     return {
